@@ -478,10 +478,22 @@ public:
         activeDocument().model.save(path);stagedRows().clear();refreshActiveDocument();
         rememberRecentFile(archive().filename());return true;
     }
-    std::vector<neoshared::ResourceDocument> snapshotMembers() override {
-        std::vector<neoshared::ResourceDocument> resources;
-        for(const auto& row:canonicalResourceRows())resources.push_back(activeDocument().model.member(row.filename(),row.restype));
-        return resources;
+    std::shared_ptr<const neoerf::ui::MemberSnapshot> snapshotMembers(const std::string& module) override {
+        archive().validate_sources();
+        auto& document=activeDocument();
+        if(document.memberSnapshot && document.snapshotModule==module)return document.memberSnapshot;
+        auto resources=std::make_shared<neoerf::ui::MemberSnapshot>();
+        for(const auto& row:canonicalResourceRows()) {
+            auto member=document.model.member(row.filename(),row.restype);member.module=module;
+            const auto name=neoerf::ascii_lower(neoshared::pathToUtf8(neoshared::pathFromUtf8(member.fileName).stem()));
+            if(name.empty()||name.find_first_of("/\\:\r\n")!=std::string::npos||
+               name=="."||name==".."||name.find('\0')!=std::string::npos)
+                throw std::runtime_error("Invalid resource ResRef: "+name);
+            resources->emplace(std::make_pair(name,member.type),std::move(member));
+        }
+        archive().validate_sources();
+        document.snapshotModule=module;document.memberSnapshot=std::move(resources);
+        return document.memberSnapshot;
     }
     void updateMembers(const std::string& identity,const std::vector<neoshared::ResourceDocument>& resources) override {
         if(!activateResource(identity))throw std::runtime_error("The parent archive is closed. Save your edits to a separate file or folder, then reopen the resource from its archive.");
@@ -1631,6 +1643,8 @@ private:
         std::vector<std::shared_ptr<MemberStorage>> memberStorage;
         neoerf::ArchiveDocument model;
         std::vector<ResourceRow> stagedRows;
+        std::shared_ptr<const neoerf::ui::MemberSnapshot> memberSnapshot;
+        std::string snapshotModule;
         neoview::DocumentViewState viewState;
         neoerf::ResourceNameProfile profile = neoerf::ResourceNameProfile::KotOR;
         std::string untitledName = "Untitled ERF";
@@ -1671,7 +1685,7 @@ private:
         if (!selected) return;
         activeDocumentIndex_ = index;
         applyResourceProfileMenu();
-        refreshList();
+        refreshList(false);
         updateTitle();
         updateUiState();
     }
@@ -2093,7 +2107,8 @@ private:
         });
     }
 
-    void refreshList() {
+    void refreshList(bool resourcesChanged=true) {
+        if(resourcesChanged)activeDocument().memberSnapshot.reset();
         displayRows_ = canonicalResourceRows();
         neoview::removeColumnFiltersOutsideRange(viewState(), 3);
         neoview::ensureIdentityColumns(viewState(), 3);
@@ -2358,7 +2373,7 @@ std::vector<std::filesystem::path> filesFromManifest(const Table& table) const {
     void setFilterTerm(std::string term) {
         viewState().filterTerm = std::move(term);
         if (filterText_ && wxui::toStd(filterText_->GetValue()) != viewState().filterTerm) filterText_->ChangeValue(wxui::toWx(viewState().filterTerm));
-        refreshList();
+        refreshList(false);
     }
 
     void onFilterText(wxCommandEvent&) { setFilterTerm(filterText_ ? wxui::toStd(filterText_->GetValue()) : std::string()); }
@@ -2370,7 +2385,7 @@ std::vector<std::filesystem::path> filesFromManifest(const Table& table) const {
     void clearAllFiltersAndRefresh() {
         neoview::clearAllFilters(viewState());
         if (filterText_) filterText_->ChangeValue("");
-        refreshList();
+        refreshList(false);
     }
 
     int selectedVisualColumn() const {
@@ -2395,7 +2410,7 @@ std::vector<std::filesystem::path> filesFromManifest(const Table& table) const {
         } else {
             neoview::setColumnFilter(viewState(), neoview::ColumnFilter{logicalColumn, resourceColumnLabel(logicalColumn), *term, neoview::TextFilterMode::Contains, true});
         }
-        refreshList();
+        refreshList(false);
     }
 
     void onClearFilter(wxCommandEvent&) { clearAllFiltersAndRefresh(); }
@@ -2405,11 +2420,11 @@ std::vector<std::filesystem::path> filesFromManifest(const Table& table) const {
     void onClearSelectedColumnFilter(wxCommandEvent&) {
         const std::size_t logicalColumn = neoview::logicalColumnForVisual(viewState(), static_cast<std::size_t>(std::max(0, selectedVisualColumn())));
         neoview::clearColumnFilter(viewState(), logicalColumn);
-        refreshList();
+        refreshList(false);
     }
     void onClearAllFilters(wxCommandEvent&) { clearAllFiltersAndRefresh(); }
-    void onResetColumnOrder(wxCommandEvent&) { neoview::setIdentityColumns(viewState(), 3); refreshList(); }
-    void onResetRowOrder(wxCommandEvent&) { viewState().sortColumn = 0; viewState().sortAscending = true; refreshList(); }
+    void onResetColumnOrder(wxCommandEvent&) { neoview::setIdentityColumns(viewState(), 3); refreshList(false); }
+    void onResetRowOrder(wxCommandEvent&) { viewState().sortColumn = 0; viewState().sortAscending = true; refreshList(false); }
 
 void onCopyCells(wxCommandEvent&) {
         try {
